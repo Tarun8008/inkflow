@@ -172,6 +172,7 @@ export interface SinglePageVideoInput {
   pageIndex: number;
   steps?: ExplanationStep[];
   diagram?: DiagramSpec;
+  audioArrayBuffer?: ArrayBuffer | null;
   audioBase64?: string | null;
   audioMimeType?: string;
 }
@@ -234,14 +235,20 @@ export async function generateSinglePageExplainerVideo(
   let audioBuffer: AudioBuffer | null = null;
   let audioSource: AudioBufferSourceNode | null = null;
 
-  if (options.includeVoiceAudio && input.audioBase64) {
+  if (options.includeVoiceAudio && (input.audioArrayBuffer || input.audioBase64)) {
     audioCtx = new AudioContext();
-    const binary = atob(input.audioBase64);
-    const bytes = new Uint8Array(binary.length);
-    for (let i = 0; i < binary.length; i++) {
-      bytes[i] = binary.charCodeAt(i);
+    let bufferToDecode: ArrayBuffer;
+    if (input.audioArrayBuffer) {
+      bufferToDecode = input.audioArrayBuffer.slice(0);
+    } else {
+      const binary = atob(input.audioBase64!);
+      const bytes = new Uint8Array(binary.length);
+      for (let i = 0; i < binary.length; i++) {
+        bytes[i] = binary.charCodeAt(i);
+      }
+      bufferToDecode = bytes.buffer.slice(0);
     }
-    audioBuffer = await audioCtx.decodeAudioData(bytes.buffer.slice(0));
+    audioBuffer = await audioCtx.decodeAudioData(bufferToDecode);
   }
 
   // Strictly enforce MAX 3 MINUTES (180 seconds)

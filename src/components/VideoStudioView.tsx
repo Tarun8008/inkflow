@@ -157,6 +157,24 @@ export const VideoStudioView: React.FC<VideoStudioViewProps> = ({
     return () => cancelAnimationFrame(rafId);
   }, [activeDiagram, aiResult?.steps.length, options.diagramTheme, options.showDiagrams, previewPlaying, previewProgress]);
 
+  const safeReadJson = async <T,>(resp: Response): Promise<T> => {
+    const raw = await resp.text();
+    const contentType = resp.headers.get('content-type') || '';
+    if (!raw.trim()) {
+      throw new Error('Server returned an empty response. Please try again.');
+    }
+    if (!contentType.includes('application/json') && raw.trim().startsWith('<')) {
+      throw new Error(
+        'The AI service returned an HTML page instead of JSON. Please wait a moment and try again.'
+      );
+    }
+    try {
+      return JSON.parse(raw) as T;
+    } catch {
+      throw new Error('Received an invalid response format from the server. Please try again.');
+    }
+  };
+
   const handleGenerateScript = async (): Promise<AIExplanationResult | null> => {
     setError(null);
     setIsGeneratingScript(true);
@@ -174,16 +192,15 @@ export const VideoStudioView: React.FC<VideoStudioViewProps> = ({
         }),
       });
 
-      const data = await resp.json();
+      const data = await safeReadJson<AIExplanationResult & { error?: string }>(resp);
       if (!resp.ok) {
         throw new Error(data?.error || 'Could not generate AI explanation.');
       }
 
-      const result = data as AIExplanationResult;
-      setAiResult(result);
+      setAiResult(data);
       setPreviewProgress(0);
       setPreviewPlaying(true);
-      return result;
+      return data;
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Unable to generate explanation.';
       setError(msg);
@@ -226,6 +243,7 @@ export const VideoStudioView: React.FC<VideoStudioViewProps> = ({
     abortRef.current = controller;
     setIsRecording(true);
 
+    let audioArrayBuffer: ArrayBuffer | null = null;
     let audioBase64: string | null = null;
     let audioMimeType = 'audio/wav';
 
@@ -245,12 +263,25 @@ export const VideoStudioView: React.FC<VideoStudioViewProps> = ({
           signal: controller.signal,
         });
 
-        const ttsData = await ttsResp.json();
+        const ttsType = ttsResp.headers.get('content-type') || '';
         if (!ttsResp.ok) {
-          throw new Error(ttsData?.error || 'Could not generate AI voiceover audio.');
+          const errData = await safeReadJson<{ error?: string }>(ttsResp).catch(() => ({
+            error: `Voice generation failed (HTTP ${ttsResp.status}).`,
+          }));
+          throw new Error(errData?.error || 'Could not generate AI voiceover audio.');
         }
-        audioBase64 = ttsData.audioBase64;
-        audioMimeType = ttsData.mimeType || 'audio/wav';
+
+        if (ttsType.includes('audio/')) {
+          audioArrayBuffer = await ttsResp.arrayBuffer();
+          audioMimeType = ttsType;
+        } else {
+          const ttsData = await safeReadJson<{ audioBase64?: string; mimeType?: string; error?: string }>(ttsResp);
+          if (!ttsData.audioBase64) {
+            throw new Error(ttsData.error || 'Voice service returned no audio data.');
+          }
+          audioBase64 = ttsData.audioBase64;
+          audioMimeType = ttsData.mimeType || 'audio/wav';
+        }
       }
 
       setStatusLabel(null);
@@ -268,6 +299,7 @@ export const VideoStudioView: React.FC<VideoStudioViewProps> = ({
           pageIndex: activePageIndex,
           steps: activeExplanation?.steps,
           diagram: activeExplanation?.diagram || activeDiagram,
+          audioArrayBuffer,
           audioBase64,
           audioMimeType,
         },

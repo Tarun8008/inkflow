@@ -59,13 +59,42 @@ function extractApiError(err: unknown): { status: number; message: string } {
   return { status, message: rawMessage };
 }
 
+function safeParseModelJson(raw: string): Record<string, unknown> {
+  const trimmed = raw.trim();
+  // Strip optional markdown ```json ... ``` fences
+  const unfenced = trimmed
+    .replace(/^```(?:json)?\s*/i, '')
+    .replace(/\s*```$/i, '')
+    .trim();
+
+  try {
+    return JSON.parse(unfenced) as Record<string, unknown>;
+  } catch {
+    // Fallback: extract outermost JSON object { ... }
+    const start = unfenced.indexOf('{');
+    const end = unfenced.lastIndexOf('}');
+    if (start !== -1 && end > start) {
+      const slice = unfenced.slice(start, end + 1);
+      return JSON.parse(slice) as Record<string, unknown>;
+    }
+    throw new Error('The AI response could not be read as valid JSON. Please try again.');
+  }
+}
+
 async function startServer() {
   const app = express();
   app.use(express.json({ limit: '4mb' }));
 
   /**
-   * Generates an exact 1-page handwritten A4 answer and spoken explanation script
-   * from either a typed question OR a single existing A4 page. Max video length: 180s (3 min).
+   * Health check endpoint for verifying Express API routing.
+   */
+  app.get('/api/health', (_req, res) => {
+    res.json({ ok: true });
+  });
+
+  /**
+   * Generates an exact 1-page handwritten A4 answer, spoken explanation script,
+   * and animated visual diagram spec. Strictly max 180s (3 min).
    */
   app.post('/api/ai/explain', async (req, res) => {
     try {
@@ -78,7 +107,6 @@ async function startServer() {
 
       const safeMode = mode === 'question' ? 'question' : 'page';
       const clampedDuration = Math.max(20, Math.min(180, Number(maxDurationSec) || 60));
-      // Target comfortable narration pace (~2.15 words/sec) so audio fits safely under the 3-minute cap
       const maxWords = Math.max(55, Math.min(390, Math.floor(clampedDuration * 2.1)));
 
       const sourceContent =
@@ -96,7 +124,7 @@ async function startServer() {
 
       const systemInstruction = `You are a clear, precise educator creating a 1-page A4 handwritten explainer video WITH animated visual diagrams (strictly maximum 3 minutes / ${clampedDuration} seconds).
 Rules:
-1. Keep the handwritten answer compact enough to fit cleanly on ONE single A4 page (roughly 12 to 24 concise lines). Format lab record headings in uppercase ending with ":" (like AIM:, APPARATUS:, THEORY:, PROCEDURE:, OBSERVATIONS:, RESULT:) so headings write in black ink and paragraphs write in blue ink.
+1. Keep the handwritten answer compact enough to fit cleanly on ONE single A4 page (roughly 12 to 24 concise lines). Use actual newline characters (\\n) between sections so each lab record heading (like AIM:, APPARATUS:, THEORY:, PROCEDURE:, OBSERVATIONS:, RESULT:) starts on its own line in black ink followed by blue-ink paragraph text.
 2. Preserve and display ALL EXACT NUMBERS, equations, units, fractions, decimals, and special math/science symbols (such as +, -, ×, ÷, =, ≠, ≤, ≥, ±, √, π, Δ, λ, β, θ, α, °, %, →, Ω, µF) accurately.
 3. In the spoken narration ("fullNarration" and each step's "spoken"), READ EVERY NUMBER, FORMULA, UNIT, AND SPECIAL CHARACTER aloud naturally in plain English words.
 4. Keep "fullNarration" concise and strictly under ${maxWords} words so the spoken video finishes cleanly within ${clampedDuration} seconds.
@@ -104,16 +132,16 @@ Rules:
 6. ALWAYS include a crisp, accurate "diagram" object illustrating the concept visually:
    - Choose "type" from: "circuit", "waveform", "flowchart", "block", "comparison", or "cycle".
    - Provide 3 to 6 well-spaced "nodes" with normalized x (0.12..0.88) and y (0.18..0.82) coordinates so NO nodes overlap. For electronics/electrical topics set accurate "kind" values ("source", "diode", "resistor", "capacitor", "ground", "output"). For algorithms/programs use "input", "process", "decision", "output". For general concepts use "concept", "process", "output".
-   - Assign each node and edge a "stepIndex" (0 to steps.length - 1) so the diagram builds live in sync with the spoken explanation steps!
-   - Provide directed "edges" connecting node ids with short labels (e.g., "AC 230V", "Forward Bias", "Loop", "Filtered DC").
+   - Assign each node and edge a "stepIndex" (0 to steps.length - 1) so the diagram builds live in sync with the spoken explanation steps.
+   - Provide directed "edges" connecting node ids with short labels.
    - Whenever the topic involves waves, AC/DC, signals, rectifiers, optics, frequency, filters, sound, or oscillations, include 2 to 3 "waveforms" ("sine", "halfwave", "fullwave", "filtered_dc", "square", "triangle") with clear labels & stepIndex.
    - Add 2 to 4 concise "annotations" highlighting exact key numeric values/units.
-7. Output valid JSON matching the requested schema only.`;
+7. Output ONLY valid JSON matching the requested schema. Do not wrap in markdown code fences.`;
 
       const userPrompt =
         safeMode === 'question'
-          ? `Solve and explain this question with exact numbers, units, special symbols, a 1-page lab record answer, spoken narration, and an accurate step-by-step animated diagram:\n\nQuestion:\n${sourceContent}`
-          : `Analyze this exact single A4 page content. Preserve its exact answers, numbers, equations, and special characters faithfully, organize it into sequential writing steps, write a clear teacher narration reading every exact number and special symbol aloud, and design an accurate step-by-step animated diagram that visually explains this page:\n\nPage Content:\n${sourceContent.slice(0, 6000)}`;
+          ? `Solve and explain this question with exact numbers, units, special symbols, a 1-page lab record answer with newline breaks between sections, spoken narration, and an accurate step-by-step animated diagram:\n\nQuestion:\n${sourceContent}`
+          : `Analyze this exact single A4 page content. Preserve its exact answers, numbers, equations, and special characters faithfully with clean newline breaks between sections, organize it into sequential writing steps, write a clear teacher narration reading every exact number and special symbol aloud, and design an accurate step-by-step animated diagram that visually explains this page:\n\nPage Content:\n${sourceContent.slice(0, 6000)}`;
 
       const interaction = await ai.interactions.create({
         model: 'gemini-helium',
@@ -136,7 +164,7 @@ Rules:
               handwrittenText: {
                 type: 'string',
                 description:
-                  'Complete single-page A4 answer text with exact numbers, units, and special characters (12-24 concise lines).',
+                  'Complete single-page A4 answer text with newline breaks, exact numbers, units, and special characters.',
               },
               fullNarration: {
                 type: 'string',
@@ -259,7 +287,7 @@ Rules:
         return;
       }
 
-      const parsed = JSON.parse(rawJson) as {
+      const parsed = safeParseModelJson(rawJson) as {
         title?: string;
         handwrittenText?: string;
         fullNarration?: string;
@@ -283,7 +311,7 @@ Rules:
 
   /**
    * Generates crystal-clear WAV narration audio reading exact numbers and special characters
-   * via Gemini 3.8 Flash Lite TTS.
+   * via Gemini 3.8 Flash Lite TTS. Returns binary audio/wav directly to avoid base64 JSON bloat.
    */
   app.post('/api/ai/tts', async (req, res) => {
     try {
@@ -306,7 +334,7 @@ Rules:
               {
                 type: 'speech_metadata',
                 style:
-                  'Clear, calm, articulate teacher explaining an assignment answer step by step. Pronounce all numbers, equations, units, and mathematical symbols clearly.',
+                  'Clear, calm, articulate teacher explaining an answer step by step. Pronounce all numbers, equations, units, and mathematical symbols clearly.',
               },
             ],
           },
@@ -329,15 +357,38 @@ Rules:
         return;
       }
 
-      res.json({
-        audioBase64: audio.data,
-        mimeType: audio.mime_type || 'audio/wav',
-      });
+      const wavBuffer = Buffer.from(audio.data, 'base64');
+      res.setHeader('Content-Type', audio.mime_type || 'audio/wav');
+      res.setHeader('Content-Length', String(wavBuffer.length));
+      res.setHeader('Cache-Control', 'no-store');
+      res.send(wavBuffer);
     } catch (err) {
       const { status, message } = extractApiError(err);
       res.status(status).json({ error: message });
     }
   });
+
+  // Ensure unknown /api/* routes always return JSON instead of falling through to index.html
+  app.all('/api/*', (_req, res) => {
+    res.status(404).json({ error: 'API endpoint not found.' });
+  });
+
+  // JSON error middleware (e.g. malformed request body or payload too large)
+  app.use(
+    (
+      err: Error & { status?: number; statusCode?: number },
+      req: express.Request,
+      res: express.Response,
+      next: express.NextFunction
+    ) => {
+      if (req.path.startsWith('/api/')) {
+        const status = err.status || err.statusCode || 500;
+        res.status(status).json({ error: err.message || 'Server error processing API request.' });
+        return;
+      }
+      next(err);
+    }
+  );
 
   if (!isProd) {
     const { createServer: createViteServer } = await import('vite');
