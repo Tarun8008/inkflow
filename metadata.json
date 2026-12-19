@@ -1,0 +1,6 @@
+{
+  "name": "Inkflow",
+  "description": "Convert typed text and multi-page documents into realistic A4 handwriting with real-time writing animation, video generation, and print-ready PDF export.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
