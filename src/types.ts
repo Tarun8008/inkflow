@@ -109,11 +109,76 @@ export interface ExplanationStep {
   spoken: string;
 }
 
+export type DiagramType =
+  | 'circuit'
+  | 'waveform'
+  | 'flowchart'
+  | 'block'
+  | 'comparison'
+  | 'cycle';
+
+export type DiagramNodeKind =
+  | 'source'
+  | 'diode'
+  | 'resistor'
+  | 'capacitor'
+  | 'ground'
+  | 'process'
+  | 'decision'
+  | 'input'
+  | 'output'
+  | 'concept';
+
+export type WaveformKind =
+  | 'sine'
+  | 'halfwave'
+  | 'fullwave'
+  | 'filtered_dc'
+  | 'square'
+  | 'triangle';
+
+export interface DiagramNode {
+  id: string;
+  label: string;
+  sublabel?: string;
+  /** Normalized 0..1 position inside diagram box */
+  x: number;
+  y: number;
+  kind?: DiagramNodeKind;
+  stepIndex?: number;
+}
+
+export interface DiagramEdge {
+  from: string;
+  to: string;
+  label?: string;
+  stepIndex?: number;
+}
+
+export interface DiagramWaveform {
+  label: string;
+  kind: WaveformKind;
+  color?: string;
+  amplitude?: number;
+  frequency?: number;
+  stepIndex?: number;
+}
+
+export interface DiagramSpec {
+  title: string;
+  type: DiagramType;
+  nodes: DiagramNode[];
+  edges: DiagramEdge[];
+  waveforms?: DiagramWaveform[];
+  annotations?: string[];
+}
+
 export interface AIExplanationResult {
   title: string;
   handwrittenText: string;
   fullNarration: string;
   steps: ExplanationStep[];
+  diagram?: DiagramSpec;
   maxDurationSec: number;
 }
 
@@ -124,6 +189,8 @@ export interface VideoExportOptions {
   targetDurationSec: number; // strictly capped at 180s (3 min max)
   showPenCursor: boolean;
   showCaptions: boolean;
+  showDiagrams: boolean;
+  diagramTheme: 'blueprint' | 'notebook';
   includeVoiceAudio: boolean;
 }
 

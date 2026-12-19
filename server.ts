@@ -94,19 +94,26 @@ async function startServer() {
         return;
       }
 
-      const systemInstruction = `You are a clear, precise educator creating a 1-page A4 handwritten explainer video (strictly maximum 3 minutes / ${clampedDuration} seconds).
+      const systemInstruction = `You are a clear, precise educator creating a 1-page A4 handwritten explainer video WITH animated visual diagrams (strictly maximum 3 minutes / ${clampedDuration} seconds).
 Rules:
-1. Keep the handwritten answer compact enough to fit cleanly on ONE single A4 page (roughly 12 to 24 concise lines).
-2. Preserve and display ALL EXACT NUMBERS, equations, units, fractions, decimals, and special math/science symbols (such as +, -, ×, ÷, =, ≠, ≤, ≥, ±, √, π, Δ, λ, β, θ, α, °, %, →, ^2) accurately. Never omit numbers or special symbols.
-3. In the spoken narration ("fullNarration" and each step's "spoken"), READ EVERY NUMBER, FORMULA, UNIT, AND SPECIAL CHARACTER aloud naturally in plain English words (for example write "equals", "plus", "minus", "times", "divided by", "squared", "square root of", "delta", "lambda", "pi", "percent", "degrees").
+1. Keep the handwritten answer compact enough to fit cleanly on ONE single A4 page (roughly 12 to 24 concise lines). Format lab record headings in uppercase ending with ":" (like AIM:, APPARATUS:, THEORY:, PROCEDURE:, OBSERVATIONS:, RESULT:) so headings write in black ink and paragraphs write in blue ink.
+2. Preserve and display ALL EXACT NUMBERS, equations, units, fractions, decimals, and special math/science symbols (such as +, -, ×, ÷, =, ≠, ≤, ≥, ±, √, π, Δ, λ, β, θ, α, °, %, →, Ω, µF) accurately.
+3. In the spoken narration ("fullNarration" and each step's "spoken"), READ EVERY NUMBER, FORMULA, UNIT, AND SPECIAL CHARACTER aloud naturally in plain English words.
 4. Keep "fullNarration" concise and strictly under ${maxWords} words so the spoken video finishes cleanly within ${clampedDuration} seconds.
 5. Produce 3 to 6 sequential steps whose combined "writeChunk" text matches the complete "handwrittenText".
-6. Output valid JSON matching the requested schema only.`;
+6. ALWAYS include a crisp, accurate "diagram" object illustrating the concept visually:
+   - Choose "type" from: "circuit", "waveform", "flowchart", "block", "comparison", or "cycle".
+   - Provide 3 to 6 well-spaced "nodes" with normalized x (0.12..0.88) and y (0.18..0.82) coordinates so NO nodes overlap. For electronics/electrical topics set accurate "kind" values ("source", "diode", "resistor", "capacitor", "ground", "output"). For algorithms/programs use "input", "process", "decision", "output". For general concepts use "concept", "process", "output".
+   - Assign each node and edge a "stepIndex" (0 to steps.length - 1) so the diagram builds live in sync with the spoken explanation steps!
+   - Provide directed "edges" connecting node ids with short labels (e.g., "AC 230V", "Forward Bias", "Loop", "Filtered DC").
+   - Whenever the topic involves waves, AC/DC, signals, rectifiers, optics, frequency, filters, sound, or oscillations, include 2 to 3 "waveforms" ("sine", "halfwave", "fullwave", "filtered_dc", "square", "triangle") with clear labels & stepIndex.
+   - Add 2 to 4 concise "annotations" highlighting exact key numeric values/units.
+7. Output valid JSON matching the requested schema only.`;
 
       const userPrompt =
         safeMode === 'question'
-          ? `Solve this question clearly with exact step-by-step calculations, final answer, exact numbers, and special symbols on ONE single A4 page, and produce a clear spoken video explanation:\n\nQuestion:\n${sourceContent}`
-          : `Analyze this exact single A4 page content. Preserve its exact answers, numbers, equations, and special characters faithfully, organize it into sequential writing steps for a 1-page animation video, and write a clear teacher explanation reading every exact number and special symbol aloud:\n\nPage Content:\n${sourceContent.slice(0, 6000)}`;
+          ? `Solve and explain this question with exact numbers, units, special symbols, a 1-page lab record answer, spoken narration, and an accurate step-by-step animated diagram:\n\nQuestion:\n${sourceContent}`
+          : `Analyze this exact single A4 page content. Preserve its exact answers, numbers, equations, and special characters faithfully, organize it into sequential writing steps, write a clear teacher narration reading every exact number and special symbol aloud, and design an accurate step-by-step animated diagram that visually explains this page:\n\nPage Content:\n${sourceContent.slice(0, 6000)}`;
 
       const interaction = await ai.interactions.create({
         model: 'gemini-helium',
@@ -129,7 +136,7 @@ Rules:
               handwrittenText: {
                 type: 'string',
                 description:
-                  'Complete single-page A4 answer text with exact numbers, formulas, and special characters (12-24 concise lines).',
+                  'Complete single-page A4 answer text with exact numbers, units, and special characters (12-24 concise lines).',
               },
               fullNarration: {
                 type: 'string',
@@ -157,8 +164,91 @@ Rules:
                   required: ['label', 'writeChunk', 'spoken'],
                 },
               },
+              diagram: {
+                type: 'object',
+                properties: {
+                  title: { type: 'string' },
+                  type: {
+                    type: 'string',
+                    enum: ['circuit', 'waveform', 'flowchart', 'block', 'comparison', 'cycle'],
+                  },
+                  nodes: {
+                    type: 'array',
+                    items: {
+                      type: 'object',
+                      properties: {
+                        id: { type: 'string' },
+                        label: { type: 'string' },
+                        sublabel: { type: 'string' },
+                        x: { type: 'number' },
+                        y: { type: 'number' },
+                        kind: {
+                          type: 'string',
+                          enum: [
+                            'source',
+                            'diode',
+                            'resistor',
+                            'capacitor',
+                            'ground',
+                            'process',
+                            'decision',
+                            'input',
+                            'output',
+                            'concept',
+                          ],
+                        },
+                        stepIndex: { type: 'integer' },
+                      },
+                      required: ['id', 'label', 'x', 'y'],
+                    },
+                  },
+                  edges: {
+                    type: 'array',
+                    items: {
+                      type: 'object',
+                      properties: {
+                        from: { type: 'string' },
+                        to: { type: 'string' },
+                        label: { type: 'string' },
+                        stepIndex: { type: 'integer' },
+                      },
+                      required: ['from', 'to'],
+                    },
+                  },
+                  waveforms: {
+                    type: 'array',
+                    items: {
+                      type: 'object',
+                      properties: {
+                        label: { type: 'string' },
+                        kind: {
+                          type: 'string',
+                          enum: [
+                            'sine',
+                            'halfwave',
+                            'fullwave',
+                            'filtered_dc',
+                            'square',
+                            'triangle',
+                          ],
+                        },
+                        color: { type: 'string' },
+                        amplitude: { type: 'number' },
+                        frequency: { type: 'number' },
+                        stepIndex: { type: 'integer' },
+                      },
+                      required: ['label', 'kind'],
+                    },
+                  },
+                  annotations: {
+                    type: 'array',
+                    items: { type: 'string' },
+                  },
+                },
+                required: ['title', 'type', 'nodes', 'edges'],
+              },
             },
-            required: ['title', 'handwrittenText', 'fullNarration', 'steps'],
+            required: ['title', 'handwrittenText', 'fullNarration', 'steps', 'diagram'],
           },
         },
       });
@@ -174,6 +264,7 @@ Rules:
         handwrittenText?: string;
         fullNarration?: string;
         steps?: Array<{ label: string; writeChunk: string; spoken: string }>;
+        diagram?: unknown;
       };
 
       res.json({
@@ -181,6 +272,7 @@ Rules:
         handwrittenText: parsed.handwrittenText || sourceContent,
         fullNarration: parsed.fullNarration || '',
         steps: Array.isArray(parsed.steps) ? parsed.steps : [],
+        diagram: parsed.diagram,
         maxDurationSec: clampedDuration,
       });
     } catch (err) {

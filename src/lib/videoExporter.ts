@@ -1,5 +1,6 @@
 import { BASE_CANVAS_HEIGHT, BASE_CANVAS_WIDTH } from '../constants/presets';
-import { ExplanationStep, StudioSettings, VideoExportOptions } from '../types';
+import { DiagramSpec, ExplanationStep, StudioSettings, VideoExportOptions } from '../types';
+import { buildFallbackDiagram, drawAnimatedDiagram } from './diagramRenderer';
 import {
   buildPageLayout,
   ensureFontLoaded,
@@ -63,11 +64,11 @@ function drawCaptionOverlay(
 ): void {
   if (!captionText && !stepLabel) return;
 
-  const padX = is16x9 ? Math.round(w * 0.04) : 18;
-  const maxWidth = is16x9 ? Math.round(w * 0.44) : w - 36;
-  const boxH = is16x9 ? 116 : 84;
-  const boxX = is16x9 ? Math.round(w * 0.52) : 18;
-  const boxY = is16x9 ? h - boxH - Math.round(h * 0.12) : h - boxH - 18;
+  const padX = is16x9 ? Math.round(w * 0.032) : 18;
+  const maxWidth = is16x9 ? Math.round(w * 0.51) : w - 36;
+  const boxH = is16x9 ? Math.round(h * 0.155) : 84;
+  const boxX = is16x9 ? Math.round(w * 0.45) : 18;
+  const boxY = is16x9 ? h - boxH - Math.round(h * 0.085) : h - boxH - 18;
 
   ctx.save();
   // Liquid glass caption panel
@@ -132,39 +133,24 @@ function drawTitleHeader16x9(
   elapsedSec: number,
   totalSec: number
 ): void {
-  const x = Math.round(w * 0.52);
-  const y = Math.round(h * 0.14);
-  const panelW = Math.round(w * 0.44);
+  const x = Math.round(w * 0.45);
+  const y = Math.round(h * 0.085);
+  const panelW = Math.round(w * 0.51);
 
   ctx.save();
   ctx.fillStyle = 'rgba(147, 197, 253, 0.88)';
-  ctx.font = '500 15px "JetBrains Mono", monospace';
-  ctx.fillText('AI EXPLANATION · 1 PAGE A4', x, y);
+  ctx.font = '500 13px "JetBrains Mono", monospace';
+  ctx.fillText('AI EXPLANATION · RECORD + DIAGRAM', x, y);
 
   ctx.fillStyle = '#ffffff';
-  ctx.font = '600 30px "Plus Jakarta Sans", sans-serif';
-  const words = (title || 'Step-by-Step Solution').split(/\s+/);
-  let line = '';
-  let lineY = y + 46;
-  let lineCount = 0;
-  for (const word of words) {
-    const test = line ? `${line} ${word}` : word;
-    if (ctx.measureText(test).width > panelW && line && lineCount < 2) {
-      ctx.fillText(line, x, lineY);
-      line = word;
-      lineY += 38;
-      lineCount += 1;
-    } else {
-      line = test;
-    }
-  }
-  if (line) ctx.fillText(line, x, lineY);
+  ctx.font = `600 ${Math.round(h * 0.036)}px "Plus Jakarta Sans", sans-serif`;
+  ctx.fillText(title || 'Step-by-Step Solution', x, y + Math.round(h * 0.048), panelW);
 
-  // Subtle progress bar & timer
-  const barY = h - Math.round(h * 0.065);
+  // Subtle progress bar & timer along bottom right
+  const barY = h - Math.round(h * 0.045);
   ctx.fillStyle = 'rgba(255,255,255,0.12)';
   ctx.fillRect(x, barY, panelW, 4);
-  ctx.fillStyle = '#e0f2fe';
+  ctx.fillStyle = '#bae6fd';
   ctx.fillRect(x, barY, Math.round(panelW * progress), 4);
 
   const fmt = (sec: number) => {
@@ -172,9 +158,11 @@ function drawTitleHeader16x9(
     const m = Math.floor(s / 60);
     return `${m}:${String(s % 60).padStart(2, '0')}`;
   };
-  ctx.fillStyle = 'rgba(226, 232, 240, 0.65)';
-  ctx.font = '500 13px "JetBrains Mono", monospace';
-  ctx.fillText(`${fmt(elapsedSec)} / ${fmt(totalSec)}`, x, barY - 12);
+  ctx.fillStyle = 'rgba(226, 232, 240, 0.68)';
+  ctx.font = '500 12px "JetBrains Mono", monospace';
+  ctx.textAlign = 'right';
+  ctx.fillText(`${fmt(elapsedSec)} / ${fmt(totalSec)}`, x + panelW, barY - 8);
+  ctx.textAlign = 'left';
   ctx.restore();
 }
 
@@ -183,13 +171,14 @@ export interface SinglePageVideoInput {
   text: string;
   pageIndex: number;
   steps?: ExplanationStep[];
+  diagram?: DiagramSpec;
   audioBase64?: string | null;
   audioMimeType?: string;
 }
 
 /**
  * Records a SINGLE A4 page AI handwriting explanation video (strictly max 3 minutes / 180s),
- * baking Gemini TTS WAV voice narration directly into the output video stream when provided.
+ * with live animated diagrams and Gemini TTS WAV voice narration baked into the video.
  */
 export async function generateSinglePageExplainerVideo(
   input: SinglePageVideoInput,
@@ -224,13 +213,13 @@ export async function generateSinglePageExplainerVideo(
   const outCtx = outputCanvas.getContext('2d');
   if (!outCtx) throw new Error('Could not initialize video canvas.');
 
-  // In 16:9 mode place A4 sheet cleanly on left; narration card & captions sit on right
+  // In 16:9 mode place A4 sheet cleanly on left; animated diagram & captions sit spaciously on right
   const sheetW = is16x9
-    ? Math.round((outH * 0.88 * BASE_CANVAS_WIDTH) / BASE_CANVAS_HEIGHT)
+    ? Math.round((outH * 0.9 * BASE_CANVAS_WIDTH) / BASE_CANVAS_HEIGHT)
     : outW;
-  const sheetH = is16x9 ? Math.round(outH * 0.88) : outH;
+  const sheetH = is16x9 ? Math.round(outH * 0.9) : outH;
   const sheetScale = sheetW / BASE_CANVAS_WIDTH;
-  const sheetX = is16x9 ? Math.round(outW * 0.05) : 0;
+  const sheetX = is16x9 ? Math.round(outW * 0.032) : 0;
   const sheetY = Math.round((outH - sheetH) / 2);
 
   const sheetCanvas = document.createElement('canvas');
@@ -296,6 +285,10 @@ export async function generateSinglePageExplainerVideo(
   });
 
   const steps = input.steps && input.steps.length > 0 ? input.steps : [];
+  const diagram =
+    input.diagram && input.diagram.nodes?.length > 0
+      ? input.diagram
+      : buildFallbackDiagram(input.title, input.text);
 
   const drawFrame = (prog: number, elapsedSec: number) => {
     if (is16x9) {
@@ -320,6 +313,35 @@ export async function generateSinglePageExplainerVideo(
     }
     outCtx.drawImage(sheetCanvas, sheetX, sheetY);
     outCtx.restore();
+
+    // Live animated diagram synced to explanation progress
+    if (options.showDiagrams) {
+      const totalDiagramSteps = steps.length || diagram.nodes.length || 4;
+      if (is16x9) {
+        const diagX = Math.round(outW * 0.45);
+        const diagY = Math.round(outH * 0.165);
+        const diagW = Math.round(outW * 0.51);
+        const captionReserve = options.showCaptions && steps.length > 0 ? Math.round(outH * 0.175) : 0;
+        const diagH = Math.max(180, outH - diagY - captionReserve - Math.round(outH * 0.095));
+        drawAnimatedDiagram(outCtx, diagram, diagX, diagY, diagW, diagH, {
+          progress: prog,
+          totalSteps: totalDiagramSteps,
+          timeSec: elapsedSec,
+          theme: options.diagramTheme,
+        });
+      } else {
+        const diagW = outW - 36;
+        const diagH = Math.round(outH * 0.25);
+        const captionReserve = options.showCaptions && steps.length > 0 ? 96 : 0;
+        const diagY = outH - diagH - captionReserve - 18;
+        drawAnimatedDiagram(outCtx, diagram, 18, diagY, diagW, diagH, {
+          progress: prog,
+          totalSteps: totalDiagramSteps,
+          timeSec: elapsedSec,
+          theme: options.diagramTheme,
+        });
+      }
+    }
 
     if (options.showCaptions && steps.length > 0) {
       const idx = Math.min(steps.length - 1, Math.floor(prog * steps.length));
