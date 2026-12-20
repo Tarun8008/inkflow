@@ -98,7 +98,7 @@ export const BatchImportView: React.FC<BatchImportViewProps> = ({
       <div className="flex flex-col md:flex-row md:items-end justify-between gap-4">
         <div>
           <h1 className="font-display text-3xl font-semibold tracking-tight text-white [text-wrap:balance]">
-            Batch Multi-Page Import
+            Upload Files
           </h1>
           <p className="text-sm text-slate-400 mt-2 max-w-2xl leading-relaxed">
             Upload a 20-page PDF, Word document, or multiple text files. Inkflow reads every page sequentially and assembles one unified handwritten A4 document ready to animate, record, and print.

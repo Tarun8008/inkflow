@@ -3,8 +3,10 @@ import { DiagramSpec, ExplanationStep, StudioSettings, VideoExportOptions } from
 import { buildFallbackDiagram, drawAnimatedDiagram } from './diagramRenderer';
 import {
   buildPageLayout,
+  drawActiveGlyphAndNib,
+  drawGlyphRange,
+  drawPaperBackground,
   ensureFontLoaded,
-  renderHandwrittenPage,
 } from './handwritingRenderer';
 
 export const MAX_VIDEO_DURATION_SEC = 180; // Strictly capped at 3 minutes
@@ -230,6 +232,36 @@ export async function generateSinglePageExplainerVideo(
 
   const layout = buildPageLayout(input.text, input.pageIndex, settings);
 
+  // Pre-render the static paper background + completed glyph buffer ONCE (massive speedup!)
+  const committedCanvas = document.createElement('canvas');
+  committedCanvas.width = sheetW;
+  committedCanvas.height = sheetH;
+  const committedCtx = committedCanvas.getContext('2d')!;
+  committedCtx.save();
+  committedCtx.scale(sheetScale, sheetScale);
+  drawPaperBackground(committedCtx, settings, input.pageIndex, 1, layout);
+  committedCtx.restore();
+  let committedCount = 0;
+
+  // Pre-render the static studio backdrop + baked A4 drop shadow ONCE (no shadowBlur per frame!)
+  const backdropCanvas = document.createElement('canvas');
+  backdropCanvas.width = outW;
+  backdropCanvas.height = outH;
+  const backdropCtx = backdropCanvas.getContext('2d')!;
+  if (is16x9) {
+    drawStudioBackdrop(backdropCtx, outW, outH);
+    backdropCtx.save();
+    backdropCtx.fillStyle = 'rgba(0,0,0,0.6)';
+    backdropCtx.shadowColor = 'rgba(0,0,0,0.68)';
+    backdropCtx.shadowBlur = 40;
+    backdropCtx.shadowOffsetY = 16;
+    backdropCtx.fillRect(sheetX, sheetY, sheetW, sheetH);
+    backdropCtx.restore();
+  } else {
+    backdropCtx.fillStyle = '#07090f';
+    backdropCtx.fillRect(0, 0, outW, outH);
+  }
+
   // Decode optional Gemini TTS WAV narration audio to bake right into the video stream
   let audioCtx: AudioContext | null = null;
   let audioBuffer: AudioBuffer | null = null;
@@ -278,7 +310,7 @@ export async function generateSinglePageExplainerVideo(
   const extension = mimeType.includes('mp4') ? 'mp4' : 'webm';
   const recorder = new MediaRecorder(finalStream, {
     mimeType,
-    videoBitsPerSecond: options.resolution === '1080p' ? 5_200_000 : 3_000_000,
+    videoBitsPerSecond: options.resolution === '1080p' ? 4_600_000 : 2_600_000,
   });
 
   const chunks: BlobPart[] = [];
@@ -297,52 +329,66 @@ export async function generateSinglePageExplainerVideo(
       ? input.diagram
       : buildFallbackDiagram(input.title, input.text);
 
+  const totalGlyphs = layout.glyphs.length;
+  const totalDiagramSteps = steps.length || diagram.nodes.length || 4;
+  const diagX16 = Math.round(outW * 0.45);
+  const diagY16 = Math.round(outH * 0.165);
+  const diagW16 = Math.round(outW * 0.51);
+  const captionReserve16 = options.showCaptions && steps.length > 0 ? Math.round(outH * 0.175) : 0;
+  const diagH16 = Math.max(180, outH - diagY16 - captionReserve16 - Math.round(outH * 0.095));
+
+  const diagWPort = outW - 36;
+  const diagHPort = Math.round(outH * 0.25);
+  const captionReservePort = options.showCaptions && steps.length > 0 ? 96 : 0;
+  const diagYPort = outH - diagHPort - captionReservePort - 18;
+
   const drawFrame = (prog: number, elapsedSec: number) => {
+    // 1) Blit cached backdrop + baked sheet drop shadow
+    outCtx.drawImage(backdropCanvas, 0, 0);
+
     if (is16x9) {
-      drawStudioBackdrop(outCtx, outW, outH);
       drawTitleHeader16x9(outCtx, outW, outH, input.title, prog, elapsedSec, totalDurationSec);
-    } else {
-      outCtx.fillStyle = '#07090f';
-      outCtx.fillRect(0, 0, outW, outH);
     }
 
-    renderHandwrittenPage(sheetCtx, layout, settings, input.pageIndex, 1, {
-      progress: prog,
-      scale: sheetScale,
-      showPenCursor: options.showPenCursor,
-    });
-
-    outCtx.save();
-    if (is16x9) {
-      outCtx.shadowColor = 'rgba(0,0,0,0.68)';
-      outCtx.shadowBlur = 46;
-      outCtx.shadowOffsetY = 18;
+    // 2) Incrementally commit ONLY newly finished glyphs since last frame
+    const clampedProg = Math.max(0, Math.min(1, prog));
+    const fullCount = Math.floor(clampedProg * totalGlyphs);
+    if (fullCount < committedCount) {
+      committedCtx.save();
+      committedCtx.scale(sheetScale, sheetScale);
+      drawPaperBackground(committedCtx, settings, input.pageIndex, 1, layout);
+      committedCtx.restore();
+      committedCount = 0;
     }
+    if (fullCount > committedCount) {
+      drawGlyphRange(committedCtx, layout, settings, committedCount, fullCount, sheetScale);
+      committedCount = fullCount;
+    }
+
+    // Blit committed A4 sheet & overlay only the active single glyph + pen nib
+    sheetCtx.drawImage(committedCanvas, 0, 0);
+    drawActiveGlyphAndNib(
+      sheetCtx,
+      layout,
+      settings,
+      clampedProg,
+      sheetScale,
+      options.showPenCursor
+    );
     outCtx.drawImage(sheetCanvas, sheetX, sheetY);
-    outCtx.restore();
 
-    // Live animated diagram synced to explanation progress
+    // 3) Live animated diagram synced to explanation progress
     if (options.showDiagrams) {
-      const totalDiagramSteps = steps.length || diagram.nodes.length || 4;
       if (is16x9) {
-        const diagX = Math.round(outW * 0.45);
-        const diagY = Math.round(outH * 0.165);
-        const diagW = Math.round(outW * 0.51);
-        const captionReserve = options.showCaptions && steps.length > 0 ? Math.round(outH * 0.175) : 0;
-        const diagH = Math.max(180, outH - diagY - captionReserve - Math.round(outH * 0.095));
-        drawAnimatedDiagram(outCtx, diagram, diagX, diagY, diagW, diagH, {
-          progress: prog,
+        drawAnimatedDiagram(outCtx, diagram, diagX16, diagY16, diagW16, diagH16, {
+          progress: clampedProg,
           totalSteps: totalDiagramSteps,
           timeSec: elapsedSec,
           theme: options.diagramTheme,
         });
       } else {
-        const diagW = outW - 36;
-        const diagH = Math.round(outH * 0.25);
-        const captionReserve = options.showCaptions && steps.length > 0 ? 96 : 0;
-        const diagY = outH - diagH - captionReserve - 18;
-        drawAnimatedDiagram(outCtx, diagram, 18, diagY, diagW, diagH, {
-          progress: prog,
+        drawAnimatedDiagram(outCtx, diagram, 18, diagYPort, diagWPort, diagHPort, {
+          progress: clampedProg,
           totalSteps: totalDiagramSteps,
           timeSec: elapsedSec,
           theme: options.diagramTheme,
@@ -350,8 +396,9 @@ export async function generateSinglePageExplainerVideo(
       }
     }
 
+    // 4) Synced captions
     if (options.showCaptions && steps.length > 0) {
-      const idx = Math.min(steps.length - 1, Math.floor(prog * steps.length));
+      const idx = Math.min(steps.length - 1, Math.floor(clampedProg * steps.length));
       const activeStep = steps[idx];
       drawCaptionOverlay(
         outCtx,
@@ -365,31 +412,42 @@ export async function generateSinglePageExplainerVideo(
   };
 
   drawFrame(0, 0);
-  recorder.start(150);
+  recorder.start(500);
   if (audioCtx && audioSource) {
     if (audioCtx.state === 'suspended') await audioCtx.resume();
     audioSource.start(0);
   }
 
   const wallStart = performance.now();
+  const frameIntervalMs = 1000 / Math.max(15, Math.min(60, options.fps || 30));
+  let nextFrameAt = wallStart;
+  let lastProgressUi = 0;
 
   try {
     while (true) {
       if (signal.aborted) throw new Error('Video generation cancelled.');
-      const elapsedMs = performance.now() - wallStart;
+      const now = performance.now();
+      const elapsedMs = now - wallStart;
       const prog = Math.min(1, elapsedMs / writeMs);
       const elapsedSec = elapsedMs / 1000;
 
-      drawFrame(prog, Math.min(totalDurationSec, elapsedSec));
-      onProgress?.({
-        percent: Math.min(99, Math.round((elapsedMs / totalMs) * 100)),
-        elapsedSec,
-        totalSec: totalDurationSec,
-        stage:
-          prog < 1
-            ? `Animating & explaining page…`
-            : 'Completing final frame…',
-      });
+      if (now >= nextFrameAt || elapsedMs >= totalMs) {
+        drawFrame(prog, Math.min(totalDurationSec, elapsedSec));
+        nextFrameAt = Math.max(now, nextFrameAt + frameIntervalMs);
+      }
+
+      if (now - lastProgressUi >= 220 || elapsedMs >= totalMs) {
+        lastProgressUi = now;
+        onProgress?.({
+          percent: Math.min(99, Math.round((elapsedMs / totalMs) * 100)),
+          elapsedSec,
+          totalSec: totalDurationSec,
+          stage:
+            prog < 1
+              ? 'Animating & explaining page…'
+              : 'Completing final frame…',
+        });
+      }
 
       if (elapsedMs >= totalMs) break;
       await new Promise((r) => requestAnimationFrame(r));

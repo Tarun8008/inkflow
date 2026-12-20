@@ -1,4 +1,4 @@
-export type AppTab = 'studio' | 'import' | 'video' | 'export';
+export type AppTab = 'home' | 'studio' | 'import' | 'video' | 'export';
 
 export type PaperTextureId =
   | 'record'
@@ -98,10 +98,11 @@ export interface StudioSettings {
   randomSeed: number;
 }
 
-export type VideoSourceMode = 'page' | 'question';
+export type VideoSourceMode = 'page' | 'question' | 'upload';
 export type VideoFormat = 'studio16x9' | 'portrait';
 export type VideoResolution = '720p' | '1080p';
 export type VoiceName = 'Kore' | 'Puck' | 'Charon' | 'Fenrir' | 'Zephyr';
+export type VideoLanguage = 'english' | 'telugu' | 'hindi' | 'tamil' | 'kannada';
 
 export interface ExplanationStep {
   label: string;

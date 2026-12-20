@@ -232,7 +232,7 @@ export function buildPageLayout(
   const startX =
     isRecord
       ? leftPx
-      : leftPx + (settings.showMarginLine && settings.paperId !== 'blank' ? 12 : 0);
+      : leftPx + (settings.showMarginLine ? 12 : 0);
   const maxX = BASE_CANVAS_WIDTH - rightPx;
   const usableWidth = Math.max(140, maxX - startX);
   const maxY = BASE_CANVAS_HEIGHT - bottomPx - footerReserve;
@@ -680,12 +680,7 @@ export function drawPaperBackground(
     ctx.strokeRect(32, 32, w - 64, h - 64);
   }
 
-  if (
-    settings.showMarginLine &&
-    settings.paperId !== 'blank' &&
-    settings.paperId !== 'dotted' &&
-    settings.paperId !== 'grid'
-  ) {
+  if (settings.showMarginLine) {
     const mx = layout.leftPx - 4;
     ctx.strokeStyle = paper.marginColor;
     ctx.lineWidth = 1.25;
@@ -697,6 +692,16 @@ export function drawPaperBackground(
       ctx.beginPath();
       ctx.moveTo(mx + 4.5, 0);
       ctx.lineTo(mx + 4.5, h);
+      ctx.stroke();
+    }
+    // On Plain A4, also show a subtle top margin hairline when margin line is enabled
+    if (settings.paperId === 'blank') {
+      const ty = Math.max(24, layout.topPx);
+      ctx.strokeStyle = 'rgba(196, 74, 84, 0.28)';
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.moveTo(0, ty);
+      ctx.lineTo(w, ty);
       ctx.stroke();
     }
   }
@@ -779,63 +784,51 @@ export interface RenderOptions {
 }
 
 /**
- * Renders an A4 page with Black headings and Blue paragraph ink onto any Canvas 2D context.
+ * Draws a contiguous slice of completed glyphs [startIndex, endIndex) onto a scaled canvas.
+ * Used by the video exporter to commit newly finished characters incrementally instead of
+ * re-drawing the entire page on every frame.
  */
-export function renderHandwrittenPage(
+export function drawGlyphRange(
   ctx: CanvasRenderingContext2D,
   layout: PageLayout,
   settings: StudioSettings,
-  pageIndex: number,
-  totalPages: number,
-  options: RenderOptions
+  startIndex: number,
+  endIndex: number,
+  scale = 1
 ): void {
-  const scale = options.scale ?? 1;
+  const from = Math.max(0, startIndex);
+  const to = Math.min(layout.glyphs.length, endIndex);
+  if (from >= to) return;
+
   const style = getStyleById(settings.styleId);
-  const clamped = Math.max(0, Math.min(1, options.progress));
+  const useBleed = settings.inkBleed > 0.05;
+  let lastFont = '';
 
   ctx.save();
   ctx.scale(scale, scale);
-
-  if (!options.skipBackground) {
-    drawPaperBackground(ctx, settings, pageIndex, totalPages, layout);
-  }
-
-  const total = layout.glyphs.length;
-  const floatCount = clamped * total;
-  const fullCount = Math.floor(floatCount);
-  const frac = floatCount - fullCount;
-
   ctx.textBaseline = 'alphabetic';
 
-  const drawLimit = frac > 0.01 && fullCount < total ? fullCount + 1 : fullCount;
-
-  for (let i = 0; i < drawLimit; i++) {
+  for (let i = from; i < to; i++) {
     const g = layout.glyphs[i];
-    const isActive = i === fullCount && clamped < 1;
+    const fontStr = `${g.weight} ${g.fontPx.toFixed(1)}px ${style.fontFamily}`;
 
     ctx.save();
     ctx.translate(g.x, g.y);
     ctx.transform(1, Math.sin(g.rotation), g.skewX, 1, 0, 0);
-    ctx.font = `${g.weight} ${g.fontPx.toFixed(1)}px ${style.fontFamily}`;
-    ctx.fillStyle = g.color;
-
-    if (settings.inkBleed > 0.05) {
-      ctx.shadowColor = g.color;
-      ctx.shadowBlur = settings.inkBleed * 1.25;
+    if (fontStr !== lastFont) {
+      ctx.font = fontStr;
+      lastFont = fontStr;
     }
+    ctx.fillStyle = g.color;
+    ctx.globalAlpha = g.alpha;
 
-    if (isActive) {
-      ctx.globalAlpha = g.alpha * Math.min(1, 0.35 + frac * 0.65);
-      ctx.beginPath();
-      ctx.rect(-6, -g.fontPx * 1.35, (g.width + 12) * Math.min(1, frac * 1.15), g.fontPx * 1.9);
-      ctx.clip();
-    } else {
-      ctx.globalAlpha = g.alpha;
+    if (useBleed) {
+      ctx.shadowColor = g.color;
+      ctx.shadowBlur = settings.inkBleed * 1.1;
     }
 
     ctx.fillText(g.char, 0, 0);
 
-    // Subtle crisp pen stroke weight on headings
     if (g.isHeading) {
       ctx.globalAlpha = g.alpha * 0.25;
       ctx.fillText(g.char, 0.38, 0.15);
@@ -844,8 +837,6 @@ export function renderHandwrittenPage(
     ctx.restore();
 
     if (g.isUnderlineStart && g.underlineWidth && g.underlineY) {
-      const underlineLimit = isActive ? frac : 1;
-      const drawW = Math.min(g.underlineWidth, g.underlineWidth * underlineLimit);
       ctx.save();
       ctx.strokeStyle = g.color;
       ctx.globalAlpha = Math.min(0.65, settings.inkOpacity * 0.7);
@@ -854,9 +845,9 @@ export function renderHandwrittenPage(
       ctx.beginPath();
       ctx.moveTo(g.x, g.underlineY);
       ctx.quadraticCurveTo(
-        g.x + drawW * 0.5,
+        g.x + g.underlineWidth * 0.5,
         g.underlineY + 1.8,
-        g.x + drawW,
+        g.x + g.underlineWidth,
         g.underlineY - 0.5
       );
       ctx.stroke();
@@ -864,26 +855,78 @@ export function renderHandwrittenPage(
     }
   }
 
-  // Animated fountain pen nib matching active glyph ink color (black for heading, blue for body!)
-  if (
-    options.showPenCursor &&
-    settings.showPenCursor &&
-    clamped > 0.001 &&
-    clamped < 0.999 &&
-    total > 0
-  ) {
-    const idx = Math.min(total - 1, Math.max(0, fullCount));
-    const g = layout.glyphs[idx];
+  ctx.restore();
+}
+
+/**
+ * Draws only the single partially-revealed glyph and animated fountain pen nib for smooth 60fps video recording.
+ */
+export function drawActiveGlyphAndNib(
+  ctx: CanvasRenderingContext2D,
+  layout: PageLayout,
+  settings: StudioSettings,
+  progress: number,
+  scale: number,
+  showPenCursor: boolean
+): void {
+  const total = layout.glyphs.length;
+  const clamped = Math.max(0, Math.min(1, progress));
+  if (total === 0 || clamped >= 1) return;
+
+  const floatCount = clamped * total;
+  const fullCount = Math.floor(floatCount);
+  const frac = floatCount - fullCount;
+  if (fullCount >= total) return;
+
+  const style = getStyleById(settings.styleId);
+  const g = layout.glyphs[fullCount];
+
+  ctx.save();
+  ctx.scale(scale, scale);
+  ctx.textBaseline = 'alphabetic';
+
+  if (frac > 0.01) {
+    ctx.save();
+    ctx.translate(g.x, g.y);
+    ctx.transform(1, Math.sin(g.rotation), g.skewX, 1, 0, 0);
+    ctx.font = `${g.weight} ${g.fontPx.toFixed(1)}px ${style.fontFamily}`;
+    ctx.fillStyle = g.color;
+    ctx.globalAlpha = g.alpha * Math.min(1, 0.35 + frac * 0.65);
+    ctx.beginPath();
+    ctx.rect(-6, -g.fontPx * 1.35, (g.width + 12) * Math.min(1, frac * 1.15), g.fontPx * 1.9);
+    ctx.clip();
+    ctx.fillText(g.char, 0, 0);
+    if (g.isHeading) {
+      ctx.globalAlpha = g.alpha * 0.25;
+      ctx.fillText(g.char, 0.38, 0.15);
+    }
+    ctx.restore();
+
+    if (g.isUnderlineStart && g.underlineWidth && g.underlineY) {
+      const drawW = Math.min(g.underlineWidth, g.underlineWidth * frac);
+      ctx.save();
+      ctx.strokeStyle = g.color;
+      ctx.globalAlpha = Math.min(0.65, settings.inkOpacity * 0.7);
+      ctx.lineWidth = 1.45;
+      ctx.lineCap = 'round';
+      ctx.beginPath();
+      ctx.moveTo(g.x, g.underlineY);
+      ctx.quadraticCurveTo(g.x + drawW * 0.5, g.underlineY + 1.8, g.x + drawW, g.underlineY - 0.5);
+      ctx.stroke();
+      ctx.restore();
+    }
+  }
+
+  if (showPenCursor && settings.showPenCursor && clamped > 0.001 && clamped < 0.999) {
     const nibX = g.x + g.width * frac;
     const nibY = g.y - 2;
     const activeColor = g.color;
+    const safeColor = /^#[0-9a-fA-F]{6}$/.test(activeColor) ? activeColor : '#193b8c';
 
     ctx.save();
-    ctx.shadowBlur = 0;
-
     const glow = ctx.createRadialGradient(nibX, nibY, 0, nibX, nibY, 16);
-    glow.addColorStop(0, activeColor);
-    glow.addColorStop(0.28, `${activeColor}55`);
+    glow.addColorStop(0, safeColor);
+    glow.addColorStop(0.28, `${safeColor}55`);
     glow.addColorStop(1, 'rgba(0,0,0,0)');
     ctx.fillStyle = glow;
     ctx.beginPath();
@@ -937,6 +980,43 @@ export function renderHandwrittenPage(
   }
 
   ctx.restore();
+}
+
+/**
+ * Renders an A4 page with Black headings and Blue paragraph ink onto any Canvas 2D context.
+ */
+export function renderHandwrittenPage(
+  ctx: CanvasRenderingContext2D,
+  layout: PageLayout,
+  settings: StudioSettings,
+  pageIndex: number,
+  totalPages: number,
+  options: RenderOptions
+): void {
+  const scale = options.scale ?? 1;
+  const clamped = Math.max(0, Math.min(1, options.progress));
+
+  if (!options.skipBackground) {
+    ctx.save();
+    ctx.scale(scale, scale);
+    drawPaperBackground(ctx, settings, pageIndex, totalPages, layout);
+    ctx.restore();
+  }
+
+  const total = layout.glyphs.length;
+  const fullCount = Math.floor(clamped * total);
+
+  if (fullCount > 0) {
+    drawGlyphRange(ctx, layout, settings, 0, fullCount, scale);
+  }
+  drawActiveGlyphAndNib(
+    ctx,
+    layout,
+    settings,
+    clamped,
+    scale,
+    Boolean(options.showPenCursor)
+  );
 }
 
 /**

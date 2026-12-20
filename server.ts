@@ -13,6 +13,41 @@ const __dirname = path.dirname(__filename);
 const PORT = Number(process.env.PORT || 3000);
 const isProd = process.env.NODE_ENV === 'production';
 
+const LANGUAGE_MAP: Record<string, { label: string; bcp47: string; ttsStyle: string }> = {
+  english: {
+    label: 'English',
+    bcp47: 'en-US',
+    ttsStyle: 'Clear, calm, articulate teacher explaining an answer step by step in English. Pronounce all numbers, equations, units, and mathematical symbols clearly.',
+  },
+  telugu: {
+    label: 'Telugu (తెలుగు)',
+    bcp47: 'te-IN',
+    ttsStyle: 'Clear, warm, natural teacher explaining step by step in Telugu (తెలుగు). Pronounce numbers, formulas, units, and science terms clearly.',
+  },
+  hindi: {
+    label: 'Hindi (हिन्दी)',
+    bcp47: 'hi-IN',
+    ttsStyle: 'Clear, warm, articulate teacher explaining step by step in Hindi (हिन्दी). Pronounce numbers, formulas, units, and science terms clearly.',
+  },
+  tamil: {
+    label: 'Tamil (தமிழ்)',
+    bcp47: 'ta-IN',
+    ttsStyle: 'Clear, warm, articulate teacher explaining step by step in Tamil (தமிழ்). Pronounce numbers, formulas, units, and science terms clearly.',
+  },
+  kannada: {
+    label: 'Kannada (ಕನ್ನಡ)',
+    bcp47: 'kn-IN',
+    ttsStyle: 'Clear, warm, articulate teacher explaining step by step in Kannada (ಕನ್ನಡ). Pronounce numbers, formulas, units, and science terms clearly.',
+  },
+};
+
+function resolveLanguage(raw?: string) {
+  const key = (raw || 'english').toLowerCase().trim();
+  if (key === 'karnataka') return { key: 'kannada', ...LANGUAGE_MAP.kannada };
+  if (LANGUAGE_MAP[key]) return { key, ...LANGUAGE_MAP[key] };
+  return { key: 'english', ...LANGUAGE_MAP.english };
+}
+
 // Standard Gemini client for text reasoning/explanation
 const ai = new GoogleGenAI({
   apiKey: process.env.GEMINI_API_KEY,
@@ -98,14 +133,16 @@ async function startServer() {
    */
   app.post('/api/ai/explain', async (req, res) => {
     try {
-      const { mode, question, pageText, maxDurationSec } = req.body as {
-        mode?: 'question' | 'page';
+      const { mode, question, pageText, maxDurationSec, language } = req.body as {
+        mode?: 'question' | 'page' | 'upload';
         question?: string;
         pageText?: string;
         maxDurationSec?: number;
+        language?: string;
       };
 
-      const safeMode = mode === 'question' ? 'question' : 'page';
+      const safeLang = resolveLanguage(language);
+      const safeMode = mode === 'question' ? 'question' : mode === 'upload' ? 'upload' : 'page';
       const clampedDuration = Math.max(20, Math.min(180, Number(maxDurationSec) || 60));
       const maxWords = Math.max(55, Math.min(390, Math.floor(clampedDuration * 2.1)));
 
@@ -117,16 +154,22 @@ async function startServer() {
           error:
             safeMode === 'question'
               ? 'Please enter a question to solve and explain.'
-              : 'The selected A4 page is empty. Add text or switch to Type a Question.',
+              : safeMode === 'upload'
+                ? 'Please upload a file with readable text first.'
+                : 'The selected A4 page is empty. Add text or switch to Type a Question.',
         });
         return;
       }
 
       const systemInstruction = `You are a clear, precise educator creating a 1-page A4 handwritten explainer video WITH animated visual diagrams (strictly maximum 3 minutes / ${clampedDuration} seconds).
+Language requirement:
+- Write the SPOKEN NARRATION ("fullNarration" and each step's "spoken") and step titles ("steps[].label") naturally in **${safeLang.label}**.
+- Keep the A4 "handwrittenText" neat and readable in English with lab record headings (AIM:, APPARATUS:, THEORY:, PROCEDURE:, OBSERVATIONS:, RESULT:) separated by actual newlines (\\n) so the handwritten English fonts render cleanly without missing glyphs. Keep all numbers, equations, units, and symbols exact (e.g. +, -, ×, ÷, =, ±, √, π, Δ, °, %, →, Ω, µF).
+- Keep diagram node labels/sublabels short and crisp so they fit cleanly inside schematic boxes.
 Rules:
-1. Keep the handwritten answer compact enough to fit cleanly on ONE single A4 page (roughly 12 to 24 concise lines). Use actual newline characters (\\n) between sections so each lab record heading (like AIM:, APPARATUS:, THEORY:, PROCEDURE:, OBSERVATIONS:, RESULT:) starts on its own line in black ink followed by blue-ink paragraph text.
-2. Preserve and display ALL EXACT NUMBERS, equations, units, fractions, decimals, and special math/science symbols (such as +, -, ×, ÷, =, ≠, ≤, ≥, ±, √, π, Δ, λ, β, θ, α, °, %, →, Ω, µF) accurately.
-3. In the spoken narration ("fullNarration" and each step's "spoken"), READ EVERY NUMBER, FORMULA, UNIT, AND SPECIAL CHARACTER aloud naturally in plain English words.
+1. Keep the handwritten answer compact enough to fit cleanly on ONE single A4 page (roughly 12 to 24 concise lines). Use actual newline characters (\\n) between sections so each lab record heading starts on its own line in black ink followed by blue-ink paragraph text.
+2. Preserve and display ALL EXACT NUMBERS, equations, units, fractions, decimals, and special math/science symbols accurately.
+3. In the spoken narration ("fullNarration" and each step's "spoken"), READ EVERY NUMBER, FORMULA, UNIT, AND SPECIAL CHARACTER aloud naturally in **${safeLang.label}**.
 4. Keep "fullNarration" concise and strictly under ${maxWords} words so the spoken video finishes cleanly within ${clampedDuration} seconds.
 5. Produce 3 to 6 sequential steps whose combined "writeChunk" text matches the complete "handwrittenText".
 6. ALWAYS include a crisp, accurate "diagram" object illustrating the concept visually:
@@ -315,13 +358,18 @@ Rules:
    */
   app.post('/api/ai/tts', async (req, res) => {
     try {
-      const { text, voice } = req.body as { text?: string; voice?: string };
+      const { text, voice, language } = req.body as {
+        text?: string;
+        voice?: string;
+        language?: string;
+      };
       const spokenText = (text || '').trim().slice(0, 3200);
       if (!spokenText) {
         res.status(400).json({ error: 'Narration text is required for voice generation.' });
         return;
       }
 
+      const safeLang = resolveLanguage(language);
       const selectedVoice = voice && ALLOWED_VOICES.has(voice) ? voice : 'Kore';
 
       const interaction = await audioAi.interactions.create({
@@ -333,8 +381,7 @@ Rules:
             annotations: [
               {
                 type: 'speech_metadata',
-                style:
-                  'Clear, calm, articulate teacher explaining an answer step by step. Pronounce all numbers, equations, units, and mathematical symbols clearly.',
+                style: safeLang.ttsStyle,
               },
             ],
           },
@@ -343,7 +390,7 @@ Rules:
         generation_config: {
           speech_config: [
             {
-              language: 'en-US',
+              language: safeLang.bcp47,
               voice: selectedVoice,
             },
           ],
@@ -362,6 +409,80 @@ Rules:
       res.setHeader('Content-Length', String(wavBuffer.length));
       res.setHeader('Cache-Control', 'no-store');
       res.send(wavBuffer);
+    } catch (err) {
+      const { status, message } = extractApiError(err);
+      res.status(status).json({ error: message });
+    }
+  });
+
+  /**
+   * Generates fresh AI-suggested lab/academic questions ideal for 1-page
+   * handwritten diagram explainer videos.
+   */
+  app.post('/api/ai/questions', async (req, res) => {
+    try {
+      const { topic } = req.body as { topic?: string };
+      const cleanTopic = (topic || '').trim();
+
+      const prompt = cleanTopic
+        ? `Generate 4 diverse, concise academic/lab explainer video questions strictly about "${cleanTopic}". Each question should work well as a 1-page handwritten A4 lab record answer (with AIM, THEORY, OBSERVATIONS, RESULT or clear steps) and include specific numeric values/units plus a visual diagram or waveform.`
+        : `Generate 4 diverse, concise academic/lab explainer video questions across different subjects (for example: Electronics/Circuits, Physics/Optics, Signals/Systems, and C Programming/Algorithms). Each question should work well as a 1-page handwritten A4 answer with exact numeric values/units and a clear visual diagram or flowchart. Do NOT include Half-Wave Rectifier, Ohm's Law, or Full-Wave Bridge.`;
+
+      const interaction = await ai.interactions.create({
+        model: 'gemini-helium',
+        input: prompt,
+        system_instruction:
+          'You generate concise, engaging college-level explainer questions with realistic numbers and units. Output ONLY valid JSON matching the requested schema. No markdown fences.',
+        store: false,
+        generation_config: {
+          thinking_level: 'low',
+        },
+        response_format: {
+          type: 'text',
+          mime_type: 'application/json',
+          schema: {
+            type: 'object',
+            properties: {
+              questions: {
+                type: 'array',
+                items: {
+                  type: 'object',
+                  properties: {
+                    label: {
+                      type: 'string',
+                      description: 'Short 2 to 4 word button title',
+                    },
+                    text: {
+                      type: 'string',
+                      description: 'Full 1-sentence question including exact numeric values/units',
+                    },
+                  },
+                  required: ['label', 'text'],
+                },
+              },
+            },
+            required: ['questions'],
+          },
+        },
+      });
+
+      const raw = interaction.output_text || '';
+      const parsed = safeParseModelJson(raw) as {
+        questions?: Array<{ label: string; text: string }>;
+      };
+
+      const validQuestions = Array.isArray(parsed.questions)
+        ? parsed.questions
+            .filter((q) => q && typeof q.label === 'string' && typeof q.text === 'string')
+            .slice(0, 6)
+        : [];
+
+      if (validQuestions.length === 0) {
+        res.status(502).json({ error: 'Could not generate AI questions. Please try again.' });
+        return;
+      }
+
+      res.json({ questions: validQuestions });
     } catch (err) {
       const { status, message } = extractApiError(err);
       res.status(status).json({ error: message });
@@ -393,8 +514,27 @@ Rules:
   if (!isProd) {
     const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
-      server: { middlewareMode: true },
+      server: { middlewareMode: true, hmr: false, ws: false },
       appType: 'spa',
+    });
+    // In middleware mode with HMR disabled, Vite 8's /@vite/client still attempts
+    // a WebSocket connection on port 24678, triggering unhandled rejections in preview iframes.
+    app.get('/@vite/client', async (_req, res, next) => {
+      try {
+        const result = await vite.transformRequest('/@vite/client');
+        if (!result?.code) {
+          next();
+          return;
+        }
+        const patched = result.code
+          .replace('transport.connect(createHMRHandler(handleMessage));', 'void 0;')
+          .replace('setupForwardConsoleHandler(transport, forwardConsole);', 'void 0;');
+        res.setHeader('Content-Type', 'application/javascript; charset=utf-8');
+        res.setHeader('Cache-Control', 'no-cache');
+        res.send(patched);
+      } catch (err) {
+        next(err);
+      }
     });
     app.use(vite.middlewares);
   } else {

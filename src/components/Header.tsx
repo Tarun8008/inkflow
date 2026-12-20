@@ -10,9 +10,10 @@ interface HeaderProps {
 }
 
 const NAV_ITEMS: Array<{ id: AppTab; label: string }> = [
-  { id: 'studio', label: 'Studio' },
-  { id: 'import', label: 'Batch Import' },
-  { id: 'video', label: 'Video Studio' },
+  { id: 'home', label: 'Home' },
+  { id: 'studio', label: 'Handwriting' },
+  { id: 'import', label: 'Upload Files' },
+  { id: 'video', label: 'AI Video' },
   { id: 'export', label: 'Export' },
 ];
 
@@ -27,7 +28,7 @@ export const Header: React.FC<HeaderProps> = ({
       {/* Zone 1: Single-line display wordmark */}
       <button
         type="button"
-        onClick={() => onSelectTab('studio')}
+        onClick={() => onSelectTab('home')}
         className="font-display text-lg font-semibold tracking-tight text-white whitespace-nowrap shrink-0 cursor-pointer hover:opacity-90 transition-opacity"
       >
         Inkflow

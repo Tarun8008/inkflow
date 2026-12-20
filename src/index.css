@@ -21,6 +21,7 @@
     color: #e8ecf4;
     min-height: 100vh;
     letter-spacing: 0.005em;
+    -webkit-tap-highlight-color: transparent;
   }
 
   button,
@@ -28,6 +29,7 @@
   select,
   input,
   textarea {
+    touch-action: manipulation;
     &:focus-visible {
       outline: 2px solid rgba(125, 190, 255, 0.7);
       outline-offset: 2px;

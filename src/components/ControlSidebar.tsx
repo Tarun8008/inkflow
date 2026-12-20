@@ -472,9 +472,18 @@ export const ControlSidebar: React.FC<ControlSidebarProps> = ({
               </div>
 
               <div className="pt-3 border-t border-white/[0.07]">
-                <h2 className="text-xs font-semibold text-slate-200 mb-3">
-                  A4 Margins (mm)
-                </h2>
+                <div className="flex items-center justify-between mb-3">
+                  <h2 className="text-xs font-semibold text-slate-200">
+                    A4 Margins (mm)
+                  </h2>
+                </div>
+                <div className="mb-3.5">
+                  <ToggleRow
+                    label="Show margin line"
+                    checked={settings.showMarginLine}
+                    onChange={(v) => onChange({ showMarginLine: v })}
+                  />
+                </div>
                 <div className="grid grid-cols-2 gap-x-4 gap-y-3.5">
                   <SliderField
                     label="Top"
