@@ -96,24 +96,38 @@ function extractApiError(err: unknown): { status: number; message: string } {
 
 function safeParseModelJson(raw: string): Record<string, unknown> {
   const trimmed = raw.trim();
-  // Strip optional markdown ```json ... ``` fences
   const unfenced = trimmed
     .replace(/^```(?:json)?\s*/i, '')
     .replace(/\s*```$/i, '')
     .trim();
 
-  try {
-    return JSON.parse(unfenced) as Record<string, unknown>;
-  } catch {
-    // Fallback: extract outermost JSON object { ... }
-    const start = unfenced.indexOf('{');
-    const end = unfenced.lastIndexOf('}');
-    if (start !== -1 && end > start) {
-      const slice = unfenced.slice(start, end + 1);
-      return JSON.parse(slice) as Record<string, unknown>;
+  const tryParse = (str: string): Record<string, unknown> | null => {
+    try {
+      return JSON.parse(str) as Record<string, unknown>;
+    } catch {
+      return null;
     }
-    throw new Error('The AI response could not be read as valid JSON. Please try again.');
+  };
+
+  const direct = tryParse(unfenced);
+  if (direct) return direct;
+
+  const start = unfenced.indexOf('{');
+  const end = unfenced.lastIndexOf('}');
+  if (start !== -1 && end > start) {
+    const slice = unfenced.slice(start, end + 1);
+    const extracted = tryParse(slice);
+    if (extracted) return extracted;
+
+    // Sanitize unescaped control chars & trailing commas that models occasionally emit
+    const cleaned = slice
+      .replace(/,\s*([}\]])/g, '$1')
+      .replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F]/g, '');
+    const recovered = tryParse(cleaned);
+    if (recovered) return recovered;
   }
+
+  throw new Error('The AI response could not be read as valid JSON. Please try again.');
 }
 
 async function startServer() {
@@ -186,151 +200,146 @@ Rules:
           ? `Solve and explain this question with exact numbers, units, special symbols, a 1-page lab record answer with newline breaks between sections, spoken narration, and an accurate step-by-step animated diagram:\n\nQuestion:\n${sourceContent}`
           : `Analyze this exact single A4 page content. Preserve its exact answers, numbers, equations, and special characters faithfully with clean newline breaks between sections, organize it into sequential writing steps, write a clear teacher narration reading every exact number and special symbol aloud, and design an accurate step-by-step animated diagram that visually explains this page:\n\nPage Content:\n${sourceContent.slice(0, 6000)}`;
 
-      const interaction = await ai.interactions.create({
-        model: 'gemini-helium',
-        input: userPrompt,
-        system_instruction: systemInstruction,
-        store: false,
-        generation_config: {
-          thinking_level: 'low',
-        },
-        response_format: {
-          type: 'text',
-          mime_type: 'application/json',
-          schema: {
-            type: 'object',
-            properties: {
-              title: {
-                type: 'string',
-                description: 'Short clear title for the single A4 page.',
-              },
-              handwrittenText: {
-                type: 'string',
-                description:
-                  'Complete single-page A4 answer text with newline breaks, exact numbers, units, and special characters.',
-              },
-              fullNarration: {
-                type: 'string',
-                description: `Clear teacher voiceover script reading exact numbers and special symbols in words, max ${maxWords} words.`,
-              },
-              steps: {
-                type: 'array',
-                items: {
+      const callExplain = () =>
+        ai.interactions.create({
+          model: 'gemini-helium',
+          input: userPrompt,
+          system_instruction: systemInstruction,
+          store: false,
+          generation_config: {
+            thinking_level: 'low',
+          },
+          response_format: {
+            type: 'text',
+            mime_type: 'application/json',
+            schema: {
+              type: 'object',
+              properties: {
+                title: {
+                  type: 'string',
+                  description: 'Short clear title for the single A4 page.',
+                },
+                handwrittenText: {
+                  type: 'string',
+                  description:
+                    'Complete single-page A4 answer text with newline breaks, exact numbers, units, and special characters.',
+                },
+                fullNarration: {
+                  type: 'string',
+                  description: `Clear teacher voiceover script reading exact numbers and special symbols in words, max ${maxWords} words.`,
+                },
+                steps: {
+                  type: 'array',
+                  items: {
+                    type: 'object',
+                    properties: {
+                      label: {
+                        type: 'string',
+                        description: 'Brief step caption shown on video (2-6 words).',
+                      },
+                      writeChunk: {
+                        type: 'string',
+                        description: 'Exact text chunk written on paper during this step.',
+                      },
+                      spoken: {
+                        type: 'string',
+                        description:
+                          'Spoken explanation sentence(s) for this step with numbers and symbols written as clear words.',
+                      },
+                    },
+                    required: ['label', 'writeChunk', 'spoken'],
+                  },
+                },
+                diagram: {
                   type: 'object',
                   properties: {
-                    label: {
+                    title: { type: 'string' },
+                    type: {
                       type: 'string',
-                      description: 'Brief step caption shown on video (2-6 words).',
+                      enum: ['circuit', 'waveform', 'flowchart', 'block', 'comparison', 'cycle'],
                     },
-                    writeChunk: {
-                      type: 'string',
-                      description: 'Exact text chunk written on paper during this step.',
+                    nodes: {
+                      type: 'array',
+                      items: {
+                        type: 'object',
+                        properties: {
+                          id: { type: 'string' },
+                          label: { type: 'string' },
+                          sublabel: { type: 'string' },
+                          x: { type: 'number' },
+                          y: { type: 'number' },
+                          kind: {
+                            type: 'string',
+                            enum: [
+                              'source',
+                              'diode',
+                              'resistor',
+                              'capacitor',
+                              'ground',
+                              'process',
+                              'decision',
+                              'input',
+                              'output',
+                              'concept',
+                            ],
+                          },
+                          stepIndex: { type: 'integer' },
+                        },
+                        required: ['id', 'label', 'x', 'y'],
+                      },
                     },
-                    spoken: {
-                      type: 'string',
-                      description:
-                        'Spoken explanation sentence(s) for this step with numbers and symbols written as clear words.',
+                    edges: {
+                      type: 'array',
+                      items: {
+                        type: 'object',
+                        properties: {
+                          from: { type: 'string' },
+                          to: { type: 'string' },
+                          label: { type: 'string' },
+                          stepIndex: { type: 'integer' },
+                        },
+                        required: ['from', 'to'],
+                      },
+                    },
+                    waveforms: {
+                      type: 'array',
+                      items: {
+                        type: 'object',
+                        properties: {
+                          label: { type: 'string' },
+                          kind: {
+                            type: 'string',
+                            enum: [
+                              'sine',
+                              'halfwave',
+                              'fullwave',
+                              'filtered_dc',
+                              'square',
+                              'triangle',
+                            ],
+                          },
+                          color: { type: 'string' },
+                          amplitude: { type: 'number' },
+                          frequency: { type: 'number' },
+                          stepIndex: { type: 'integer' },
+                        },
+                        required: ['label', 'kind'],
+                      },
+                    },
+                    annotations: {
+                      type: 'array',
+                      items: { type: 'string' },
                     },
                   },
-                  required: ['label', 'writeChunk', 'spoken'],
+                  required: ['title', 'type', 'nodes', 'edges'],
                 },
               },
-              diagram: {
-                type: 'object',
-                properties: {
-                  title: { type: 'string' },
-                  type: {
-                    type: 'string',
-                    enum: ['circuit', 'waveform', 'flowchart', 'block', 'comparison', 'cycle'],
-                  },
-                  nodes: {
-                    type: 'array',
-                    items: {
-                      type: 'object',
-                      properties: {
-                        id: { type: 'string' },
-                        label: { type: 'string' },
-                        sublabel: { type: 'string' },
-                        x: { type: 'number' },
-                        y: { type: 'number' },
-                        kind: {
-                          type: 'string',
-                          enum: [
-                            'source',
-                            'diode',
-                            'resistor',
-                            'capacitor',
-                            'ground',
-                            'process',
-                            'decision',
-                            'input',
-                            'output',
-                            'concept',
-                          ],
-                        },
-                        stepIndex: { type: 'integer' },
-                      },
-                      required: ['id', 'label', 'x', 'y'],
-                    },
-                  },
-                  edges: {
-                    type: 'array',
-                    items: {
-                      type: 'object',
-                      properties: {
-                        from: { type: 'string' },
-                        to: { type: 'string' },
-                        label: { type: 'string' },
-                        stepIndex: { type: 'integer' },
-                      },
-                      required: ['from', 'to'],
-                    },
-                  },
-                  waveforms: {
-                    type: 'array',
-                    items: {
-                      type: 'object',
-                      properties: {
-                        label: { type: 'string' },
-                        kind: {
-                          type: 'string',
-                          enum: [
-                            'sine',
-                            'halfwave',
-                            'fullwave',
-                            'filtered_dc',
-                            'square',
-                            'triangle',
-                          ],
-                        },
-                        color: { type: 'string' },
-                        amplitude: { type: 'number' },
-                        frequency: { type: 'number' },
-                        stepIndex: { type: 'integer' },
-                      },
-                      required: ['label', 'kind'],
-                    },
-                  },
-                  annotations: {
-                    type: 'array',
-                    items: { type: 'string' },
-                  },
-                },
-                required: ['title', 'type', 'nodes', 'edges'],
-              },
+              required: ['title', 'handwrittenText', 'fullNarration', 'steps', 'diagram'],
             },
-            required: ['title', 'handwrittenText', 'fullNarration', 'steps', 'diagram'],
           },
-        },
-      });
+        });
 
-      const rawJson = interaction.output_text?.trim();
-      if (!rawJson) {
-        res.status(502).json({ error: 'Gemini did not return an explanation response.' });
-        return;
-      }
-
-      const parsed = safeParseModelJson(rawJson) as {
+      let parsed: {
         title?: string;
         handwrittenText?: string;
         fullNarration?: string;
@@ -338,6 +347,26 @@ Rules:
         diagram?: unknown;
       };
 
+      try {
+        const interaction = await callExplain();
+        const rawJson = interaction.output_text?.trim();
+        if (!rawJson) {
+          throw new Error('Gemini did not return an explanation response.');
+        }
+        parsed = safeParseModelJson(rawJson) as typeof parsed;
+      } catch {
+        // Automatic single retry handles occasional truncated JSON on regional scripts
+        const retryInteraction = await callExplain();
+        const retryRaw = retryInteraction.output_text?.trim();
+        if (!retryRaw) {
+          res.status(502).json({ error: 'Gemini did not return an explanation response.' });
+          return;
+        }
+        parsed = safeParseModelJson(retryRaw) as typeof parsed;
+      }
+
+      res.setHeader('Cache-Control', 'no-store');
+      res.setHeader('X-Content-Type-Options', 'nosniff');
       res.json({
         title: parsed.title || 'Explained Answer',
         handwrittenText: parsed.handwrittenText || sourceContent,
@@ -405,8 +434,13 @@ Rules:
       }
 
       const wavBuffer = Buffer.from(audio.data, 'base64');
-      res.setHeader('Content-Type', audio.mime_type || 'audio/wav');
+      const isRiffWav =
+        wavBuffer.length >= 12 &&
+        wavBuffer.slice(0, 4).toString('ascii') === 'RIFF' &&
+        wavBuffer.slice(8, 12).toString('ascii') === 'WAVE';
+      res.setHeader('Content-Type', isRiffWav ? 'audio/wav' : audio.mime_type || 'audio/wav');
       res.setHeader('Content-Length', String(wavBuffer.length));
+      res.setHeader('X-Content-Type-Options', 'nosniff');
       res.setHeader('Cache-Control', 'no-store');
       res.send(wavBuffer);
     } catch (err) {

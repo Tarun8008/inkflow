@@ -382,17 +382,29 @@ export const VideoStudioView: React.FC<VideoStudioViewProps> = ({
     const raw = await resp.text();
     const contentType = resp.headers.get('content-type') || '';
     if (!raw.trim()) {
-      throw new Error('Server returned an empty response. Please try again.');
+      throw new Error(
+        resp.ok
+          ? 'Server returned an empty response. Please try again.'
+          : `Server request failed (HTTP ${resp.status}). Please try again.`
+      );
     }
     if (!contentType.includes('application/json') && raw.trim().startsWith('<')) {
       throw new Error(
-        'The AI service returned an HTML page instead of JSON. Please wait a moment and try again.'
+        !resp.ok
+          ? `Server busy or timed out (HTTP ${resp.status}). Please try again.`
+          : 'The AI service returned an unexpected page. Please wait a moment and try again.'
       );
     }
     try {
       return JSON.parse(raw) as T;
     } catch {
-      throw new Error('Received an invalid response format from the server. Please try again.');
+      if (!resp.ok) {
+        const snippet = raw.trim().slice(0, 120);
+        throw new Error(
+          snippet ? `Request failed (HTTP ${resp.status}): ${snippet}` : `Request failed (HTTP ${resp.status}).`
+        );
+      }
+      throw new Error('Could not read the server response. Please check your connection and try again.');
     }
   };
 
@@ -512,7 +524,7 @@ export const VideoStudioView: React.FC<VideoStudioViewProps> = ({
           signal: controller.signal,
         });
 
-        const ttsType = ttsResp.headers.get('content-type') || '';
+        const ttsType = (ttsResp.headers.get('content-type') || '').toLowerCase();
         if (!ttsResp.ok) {
           const errData = await safeReadJson<{ error?: string }>(ttsResp).catch(() => ({
             error: `Voice generation failed (HTTP ${ttsResp.status}).`,
@@ -520,15 +532,46 @@ export const VideoStudioView: React.FC<VideoStudioViewProps> = ({
           throw new Error(errData?.error || 'Could not generate AI voiceover audio.');
         }
 
-        if (ttsType.includes('audio/')) {
-          audioArrayBuffer = await ttsResp.arrayBuffer();
-          audioMimeType = ttsType;
+        // Read raw bytes first so mobile proxies stripping Content-Type: audio/wav
+        // never cause JSON.parse() to fail with "invalid response format".
+        const rawBytes = await ttsResp.arrayBuffer();
+        const view = new Uint8Array(rawBytes);
+        const isRiffWav =
+          view.length >= 12 &&
+          view[0] === 0x52 && // R
+          view[1] === 0x49 && // I
+          view[2] === 0x46 && // F
+          view[3] === 0x46 && // F
+          view[8] === 0x57 && // W
+          view[9] === 0x41 && // A
+          view[10] === 0x56 && // V
+          view[11] === 0x45; // E
+        const isMp3 =
+          view.length >= 3 &&
+          ((view[0] === 0x49 && view[1] === 0x44 && view[2] === 0x33) ||
+            (view[0] === 0xff && (view[1] & 0xe0) === 0xe0));
+        const looksLikeJson =
+          ttsType.includes('application/json') ||
+          (view.length > 0 && (view[0] === 0x7b || view[0] === 0x5b));
+
+        if (isRiffWav || isMp3 || ttsType.includes('audio/') || ttsType.includes('octet-stream') || !looksLikeJson) {
+          if (rawBytes.byteLength < 64) {
+            throw new Error('Voice service returned empty audio. Please try again.');
+          }
+          audioArrayBuffer = rawBytes;
+          audioMimeType = isRiffWav ? 'audio/wav' : isMp3 ? 'audio/mpeg' : ttsType || 'audio/wav';
         } else {
-          const ttsData = await safeReadJson<{
-            audioBase64?: string;
-            mimeType?: string;
-            error?: string;
-          }>(ttsResp);
+          const decodedText = new TextDecoder().decode(view);
+          let ttsData: { audioBase64?: string; mimeType?: string; error?: string };
+          try {
+            ttsData = JSON.parse(decodedText) as {
+              audioBase64?: string;
+              mimeType?: string;
+              error?: string;
+            };
+          } catch {
+            throw new Error('Could not read voice audio response. Please try again.');
+          }
           if (!ttsData.audioBase64) {
             throw new Error(ttsData.error || 'Voice service returned no audio data.');
           }
